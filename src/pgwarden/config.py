@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from pgwarden.secrets import read_secret
 
@@ -97,6 +98,9 @@ class IdentityRef(BaseModel):
 
     @model_validator(mode="after")
     def _check_shape(self) -> IdentityRef:
+        for value in (self.subject, self.email, self.oid, self.tid):
+            if value is not None and not value.strip():
+                raise ValueError("identity fields cannot be blank")
         has_entra = self.oid is not None or self.tid is not None
         has_subject = self.subject is not None
         has_email = self.email is not None
@@ -425,7 +429,14 @@ class Config(BaseModel):
     @field_validator("public_url")
     @classmethod
     def _https_or_loopback(cls, v: str) -> str:
+        if re.search(r"[\s\x00-\x1f\x7f\\?#]", v):
+            raise ValueError("public_url cannot contain whitespace, controls, query or fragment")
         parsed = urlsplit(v)
+        # urlsplit alone accepts absent hosts and defers port validation.
+        if not parsed.hostname or parsed.username is not None:
+            raise ValueError("public_url requires a host and must not contain credentials")
+        if parsed.port == 0 or parsed.netloc.endswith(":"):
+            raise ValueError("public_url requires a valid port")
         if parsed.scheme not in ("http", "https"):
             raise ValueError(f"public_url {v!r} must be an http(s) URL")
         host = (parsed.hostname or "").lower()
@@ -529,6 +540,44 @@ def expand_env(value: Any, environ: Mapping[str, str] | None = None) -> Any:
     return value
 
 
+def _policy_yaml(raw: str) -> Any:
+    """Check the composed tree before SafeLoader flattens merges or overwrites keys."""
+    loader = yaml.SafeLoader(raw)
+    remaining = 100_000
+
+    def visit(node: Node, depth: int) -> None:
+        nonlocal remaining
+        remaining -= 1
+        # Count each use of an alias, not just unique nodes: expand_env walks them all.
+        if depth > 64 or remaining < 0:
+            raise yaml.YAMLError("policy exceeds 64 levels or 100000 expanded values")
+        if isinstance(node, MappingNode):
+            seen: set[str] = set()
+            for key, child in node.value:
+                line = key.start_mark.line + 1
+                if not isinstance(key, ScalarNode) or key.tag not in {
+                    "tag:yaml.org,2002:str",
+                    "tag:yaml.org,2002:merge",
+                }:
+                    raise yaml.YAMLError(f"expected a string key on line {line}")
+                if key.value in seen:
+                    raise yaml.YAMLError(f"duplicate mapping key on line {line}")
+                seen.add(key.value)
+                visit(child, depth + 1)
+        elif isinstance(node, SequenceNode):
+            for item in node.value:
+                visit(item, depth + 1)
+
+    try:
+        root = loader.get_single_node()
+        if root is None:
+            return None
+        visit(root, 0)
+        return loader.construct_document(root)
+    finally:
+        loader.dispose()
+
+
 def load_config(path: str | Path) -> Config:
     """Load and validate ``pgwarden.yaml`` from ``path``.
 
@@ -538,12 +587,18 @@ def load_config(path: str | Path) -> Config:
     p = Path(path)
     try:
         raw = p.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise ConfigError(f"cannot read config file {p}: {exc}") from exc
     try:
-        data = yaml.safe_load(raw)
+        data = _policy_yaml(raw)
+    except yaml.MarkedYAMLError as exc:
+        # PyYAML's default string includes source lines, which can contain secrets.
+        where = f" on line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
+        raise ConfigError(f"invalid YAML in {p}{where}") from None
     except yaml.YAMLError as exc:
-        raise ConfigError(f"invalid YAML in {p}: {exc}") from exc
+        raise ConfigError(f"invalid YAML in {p}: {exc}") from None
+    except (RecursionError, ValueError, OverflowError) as exc:
+        raise ConfigError(f"invalid YAML value in {p}") from exc
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -555,7 +610,11 @@ def load_config(path: str | Path) -> Config:
     try:
         return Config.model_validate(data)
     except ValidationError as exc:
-        raise ConfigError(f"invalid configuration in {p}:\n{exc}") from exc
+        details = "; ".join(
+            f"{'.'.join(map(str, err['loc'])) or 'config'}: {err['type']}"
+            for err in exc.errors(include_input=False)
+        )
+        raise ConfigError(f"invalid configuration in {p}: {details}") from None
 
 
 class Settings(BaseModel):

@@ -22,11 +22,18 @@ jobs:
         with:
           version: "0.12.9"
           python-version: "3.12"
-      - run: uv sync --extra bench
+      - run: uv sync --locked --extra bench
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run mypy --strict src/
       - run: uv run pgwarden report --check
+      - name: Validate demo policy with the installed wheel and runtime dependencies only
+        run: |
+          uv build
+          uv venv "$RUNNER_TEMP/pgw"
+          uv pip install --python "$RUNNER_TEMP/pgw/bin/python" dist/*.whl
+          "$RUNNER_TEMP/pgw/bin/pgwarden" check-config demo/pgwarden.yaml
+          unzip -p dist/*.whl pgwarden/py.typed >/dev/null
 
   tests:
     runs-on: ubuntu-latest
@@ -53,7 +60,7 @@ jobs:
         with:
           version: "0.12.9"
           python-version: "3.12"
-      - run: uv sync --extra bench
+      - run: uv sync --locked --extra bench
       - name: PgBouncer in transaction mode (the fixture for the doctor's pooler check)
         run: |
           password="$(uv run python -c "import tests.conftest as c; from pgwarden.db.scram import derive_password; print(derive_password(c.TEST_ROLE_SECRET, 'pw_u_alice'))")"
@@ -84,7 +91,7 @@ jobs:
         with:
           version: "0.12.9"
           python-version: "3.12"
-      - run: uv sync --extra bench
+      - run: uv sync --locked --extra bench
       - name: Bring up the demo stack
         run: |
           cp .env.example .env
@@ -131,7 +138,7 @@ jobs:
         with:
           version: "0.12.9"
           python-version: "3.12"
-      - run: uv sync
+      - run: uv sync --locked
       - name: Follow docs/own-database.md against a plain Postgres 16
         run: uv run pytest tests/own_database -q
 

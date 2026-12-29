@@ -48,3 +48,24 @@ def test_suspend_list_unsuspend(pg_state_dsn: str, monkeypatch: pytest.MonkeyPat
 
     unknown = runner.invoke(app, ["people", "suspend", "nobody@example.com"])
     assert unknown.exit_code != 0
+
+
+def test_revocation_failure_rolls_back_suspension(
+    pg_state_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pgwarden.oauth import store
+
+    async def unavailable(*args: object) -> None:
+        raise RuntimeError("revocation interrupted")
+
+    monkeypatch.setenv("PGWARDEN_CONFIG", str(REPO_ROOT / "demo" / "pgwarden.yaml"))
+    monkeypatch.setenv("PGWARDEN_STATE_DSN", pg_state_dsn)
+    monkeypatch.setattr(store, "revoke_families_for_subject", unavailable)
+    runner = CliRunner()
+    assert not asyncio.run(_suspended(pg_state_dsn, "pw_u_dana"))
+    try:
+        result = runner.invoke(app, ["people", "suspend", "pw_u_dana"])
+        assert isinstance(result.exception, RuntimeError)
+        assert not asyncio.run(_suspended(pg_state_dsn, "pw_u_dana"))
+    finally:
+        runner.invoke(app, ["people", "unsuspend", "dana"])

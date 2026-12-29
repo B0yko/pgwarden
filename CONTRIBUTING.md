@@ -6,7 +6,8 @@ is correctness and clear evidence.
 ## Development setup
 
 ```bash
-uv sync                       # runtime + dev dependencies
+uv sync --locked --extra bench  # runtime, dev and SQL baseline dependencies
+uv run --locked pgwarden check-config demo/pgwarden.yaml
 uv run pytest tests/unit -q   # unit tests, no database
 devtools/testpg.sh up         # a local Postgres 16 (+ a transaction-mode PgBouncer)
 PGWARDEN_TEST_ADMIN_DSN="$(devtools/testpg.sh env | cut -d= -f2-)" uv run pytest -q
@@ -31,6 +32,10 @@ uv run pgwarden report --check
 
 - Add SQL to the read or write path? Keep user SQL going only through
   `conn.prepare(sql, name=...)`; `tests/unit/test_readpath_guard.py` enforces it.
+- Policy files use UTF-8 and unique string keys. Explicit YAML merge overrides are
+  supported; repeated keys in the same mapping are errors. Expansion stops at
+  64 levels or 100,000 values. Test policy changes with a synthetic file and
+  check that diagnostics do not print field values.
 - Change a config model? Regenerate the docs with `pgwarden report` (CI checks it).
 - Add a security-relevant behaviour? Add a red-team case in `src/pgwarden/redteam/`
   with an oracle, and a `doctor` check if it is a deployment invariant.

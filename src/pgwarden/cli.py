@@ -55,12 +55,30 @@ people_app = typer.Typer(no_args_is_help=True, help="People: list, suspend and u
 app.add_typer(people_app, name="people")
 
 
+@app.command("check-config")
+def check_config_command(path: Path) -> None:
+    """Validate a policy locally, without connecting to Postgres or the identity provider."""
+    try:
+        config = load_config(path)
+    except ConfigError as exc:
+        _fail(str(exc))
+    typer.echo(f"configuration valid: people={len(config.people)}, machines={len(config.machines)}")
+
+
 def _find_person(config: Config, identity: str) -> PersonConfig:
-    wanted = identity.lower()
-    for person in config.people:
-        email = (person.identity.email or "").lower()
-        if wanted in (person.role, person_role_name(person.role), email):
-            return person
+    wanted = identity.strip().lower()
+    if not wanted:
+        _fail("empty person selector")
+    matches = [
+        person
+        for person in config.people
+        if wanted
+        in (person.role, person_role_name(person.role), (person.identity.email or "").lower())
+    ]
+    if len(matches) > 1:
+        _fail("ambiguous person selector; use an unambiguous role or email")
+    if matches:
+        return matches[0]
     _fail(f"no person matches {identity!r} (use the role suffix, pw_u_<role> or the email)")
 
 
@@ -83,21 +101,22 @@ def _set_suspended(identity: str, suspended: bool) -> None:
         now = _datetime.datetime.now(tz=_datetime.UTC)
         conn = await asyncpg.connect(state_dsn, timeout=10)
         try:
-            await conn.execute(
-                "INSERT INTO pgwarden.people_status (person_role, suspended, suspended_at, "
-                "suspended_by, updated_at) VALUES ($1, $2, $3, 'cli', $3) "
-                "ON CONFLICT (person_role) DO UPDATE SET suspended = EXCLUDED.suspended, "
-                "suspended_at = EXCLUDED.suspended_at, suspended_by = EXCLUDED.suspended_by, "
-                "updated_at = EXCLUDED.updated_at",
-                role,
-                suspended,
-                now,
-            )
-            revoked = 0
-            if suspended:
-                revoked = await store.revoke_families_for_subject(
-                    conn, person_subject(person.role), "suspended", now
+            async with conn.transaction():
+                await conn.execute(
+                    "INSERT INTO pgwarden.people_status (person_role, suspended, suspended_at, "
+                    "suspended_by, updated_at) VALUES ($1, $2, $3, 'cli', $3) "
+                    "ON CONFLICT (person_role) DO UPDATE SET suspended = EXCLUDED.suspended, "
+                    "suspended_at = EXCLUDED.suspended_at, suspended_by = EXCLUDED.suspended_by, "
+                    "updated_at = EXCLUDED.updated_at",
+                    role,
+                    suspended,
+                    now,
                 )
+                revoked = 0
+                if suspended:
+                    revoked = await store.revoke_families_for_subject(
+                        conn, person_subject(person.role), "suspended", now
+                    )
             return revoked
         finally:
             await conn.close()

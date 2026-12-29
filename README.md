@@ -1,3 +1,20 @@
+# pgwarden: PostgreSQL access for MCP clients
+
+Who can read a customer record? PostgreSQL checks the signed-in person's role.
+A write has to wait for a named approver.
+
+Check the demo policy from a checkout with [uv](https://docs.astral.sh/uv/)
+and Python 3.12. This reads YAML and environment references, without a
+database connection or an identity provider:
+
+```console
+$ uv run --locked pgwarden check-config demo/pgwarden.yaml
+configuration valid: people=3, machines=1
+```
+
+A valid file says nothing about the live grants. The [Docker demo](#quickstart)
+runs against Postgres; [Limitations](#limitations) covers what the roles must enforce.
+
 <p align="center">
   <img src=".github/social-preview.png" alt="pgwarden: give AI your database, not the keys" width="880">
 </p>
@@ -21,8 +38,7 @@
 
 <br>
 
-pgwarden is an MCP gateway that lets Claude, ChatGPT, Cursor or any MCP client query
-Postgres **as the person asking**. People sign in through your OIDC provider; the gateway
+People sign in through your OIDC provider. The MCP gateway
 connects as their own Postgres role, and the database decides what they see through your
 grants, row-level security and masking views. Reads are read-only by construction, writes
 wait for a named approver, and every tool call, sign-in, approval and admin change lands in
